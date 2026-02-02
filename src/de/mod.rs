@@ -9,6 +9,7 @@ mod tests;
 
 use crate::Data;
 use crate::DataType;
+use crate::Enum;
 use crate::Error;
 use crate::Expected;
 use crate::Number;
@@ -26,8 +27,10 @@ use serde::de;
 use serde::Deserialize;
 mod error;
 use map::Key;
+use serde::de::EnumAccess;
 use serde::de::MapAccess;
 use serde::de::SeqAccess;
+use serde::de::VariantAccess;
 use serde::de::Visitor;
 
 pub use error::Unexpected;
@@ -795,6 +798,44 @@ impl<'de> Visitor<'de> for ValueVisitor {
             vec.push(kv);
         }
         Ok(Value::Map(vec))
+    }
+
+    fn visit_enum<A>(self, data: A) -> Result<Self::Value, A::Error>
+    where
+        A: EnumAccess<'de>,
+    {
+        let (variant_value, variant_access) = data.variant::<Value>()?;
+
+        // Extract variant name from the deserialized value
+        let variant_name: Cow<'static, str> = match variant_value {
+            Value::String(s) => Cow::Owned(s.into_owned()),
+            Value::Number(n) => Cow::Owned(alloc::format!("{n:?}")),
+            other => {
+                // For other types, convert to a reasonable string representation
+                Cow::Owned(alloc::format!("{other:?}"))
+            }
+        };
+
+        // Try newtype_variant first as it's the most common case for complex enums
+        // (like SurrealDB's Thing type). If that fails, fall back to unit_variant.
+        match variant_access.newtype_variant::<Value>() {
+            Ok(inner_value) => Ok(Value::Enum(Box::new(Enum {
+                name: Cow::Borrowed(""),
+                variant_index: 0,
+                variant: variant_name,
+                data: Data::NewType { value: inner_value },
+            }))),
+            Err(_) => {
+                // Newtype failed, assume it's a unit variant
+                // Note: VariantAccess is consumed, so we can't try other methods
+                Ok(Value::Enum(Box::new(Enum {
+                    name: Cow::Borrowed(""),
+                    variant_index: 0,
+                    variant: variant_name,
+                    data: Data::Unit,
+                })))
+            }
+        }
     }
 
     fn visit_i128<E>(self, v: i128) -> Result<Self::Value, E>
